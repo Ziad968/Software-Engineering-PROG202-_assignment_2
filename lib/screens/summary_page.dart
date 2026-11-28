@@ -12,6 +12,10 @@ import '../widgets/stat_card.dart';
 class SummaryPage extends StatelessWidget {
   const SummaryPage({super.key});
 
+  Future<void> _refreshSummary() async {
+    await ResultsService.instance.syncFromSupabase();
+  }
+
   @override
   Widget build(BuildContext context) {
     final service = ResultsService.instance;
@@ -20,7 +24,10 @@ class SummaryPage extends StatelessWidget {
       animation: service,
       builder: (context, _) {
         if (service.isStudent) {
-          return _StudentPersonalSummary(service: service);
+          return RefreshIndicator(
+            onRefresh: _refreshSummary,
+            child: _StudentPersonalSummary(service: service),
+          );
         }
 
         return DefaultTabController(
@@ -42,8 +49,14 @@ class SummaryPage extends StatelessWidget {
               Expanded(
                 child: TabBarView(
                   children: [
-                    _OverviewTab(service: service),
-                    _GradesDistributionTab(service: service),
+                    RefreshIndicator(
+                      onRefresh: _refreshSummary,
+                      child: _OverviewTab(service: service),
+                    ),
+                    RefreshIndicator(
+                      onRefresh: _refreshSummary,
+                      child: _GradesDistributionTab(service: service),
+                    ),
                   ],
                 ),
               ),
@@ -80,6 +93,7 @@ class _StudentPersonalSummary extends StatelessWidget {
     final grade = hasMarks ? student.overallGrade : 'N/A';
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       children: [
         const SectionTitle(title: 'My Academic Summary'),
@@ -169,6 +183,7 @@ class _OverviewTab extends StatelessWidget {
         : 'N/A';
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       children: [
         GridView.count(
@@ -253,6 +268,7 @@ class _GradesDistributionTab extends StatelessWidget {
     final totalGraded = dist.values.fold<int>(0, (a, b) => a + b);
 
     return ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
       children: [
         const SectionTitle(title: 'Student Grade Breakdown'),

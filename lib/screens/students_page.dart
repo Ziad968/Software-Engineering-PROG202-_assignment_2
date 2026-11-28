@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
-import '../services/results_service.dart';
 import '../core/routes.dart';
+import '../core/theme.dart';
+import '../services/results_service.dart';
 import '../widgets/empty_state.dart';
 import '../widgets/student_tile.dart';
 
@@ -21,6 +22,10 @@ class _StudentsPageState extends State<StudentsPage> {
   void dispose() {
     _searchController.dispose();
     super.dispose();
+  }
+
+  Future<void> _refreshStudents() async {
+    await ResultsService.instance.syncFromSupabase();
   }
 
   @override
@@ -56,29 +61,40 @@ class _StudentsPageState extends State<StudentsPage> {
                 ),
               ),
             Expanded(
-              child: filtered.isEmpty
-                  ? const EmptyState(
-                      icon: Icons.person_search,
-                      title: 'No Students Found',
-                      subtitle:
-                          'Try a different search term or register a new student.',
-                    )
-                  : ListView.separated(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 88),
-                      itemCount: filtered.length,
-                      separatorBuilder: (_, __) => const SizedBox(height: 8),
-                      itemBuilder: (context, index) {
-                        final student = filtered[index];
-                        return StudentTile(
-                          student: student,
-                          onTap: () => Navigator.pushNamed(
-                            context,
-                            Routes.studentDetail,
-                            arguments: student.studentId,
+              child: RefreshIndicator(
+                color: AppColors.primaryRed,
+                onRefresh: _refreshStudents,
+                child: filtered.isEmpty
+                    ? ListView(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        children: const [
+                          SizedBox(height: 80),
+                          EmptyState(
+                            icon: Icons.person_search,
+                            title: 'No Students Found',
+                            subtitle:
+                                'Try a different search term or register a new student.',
                           ),
-                        );
-                      },
-                    ),
+                        ],
+                      )
+                    : ListView.separated(
+                        physics: const AlwaysScrollableScrollPhysics(),
+                        padding: const EdgeInsets.fromLTRB(16, 8, 16, 88),
+                        itemCount: filtered.length,
+                        separatorBuilder: (_, __) => const SizedBox(height: 8),
+                        itemBuilder: (context, index) {
+                          final student = filtered[index];
+                          return StudentTile(
+                            student: student,
+                            onTap: () => Navigator.pushNamed(
+                              context,
+                              Routes.studentDetail,
+                              arguments: student.studentId,
+                            ),
+                          );
+                        },
+                      ),
+              ),
             ),
           ],
         );

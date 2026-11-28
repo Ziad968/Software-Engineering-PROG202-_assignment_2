@@ -117,8 +117,6 @@ class _RegisterStudentScreenState extends State<RegisterStudentScreen> {
 
     final added = ResultsService.instance.addStudent(student);
 
-    await Future<void>.delayed(const Duration(milliseconds: 120));
-
     if (!mounted) return;
     setState(() => _isSaving = false);
 
@@ -186,16 +184,16 @@ class _RegisterStudentScreenState extends State<RegisterStudentScreen> {
                 const SizedBox(height: 14),
                 AppTextField(
                   controller: _emailController,
-                  label: 'Institutional Email',
-                  hint: 'first.last@limkokwing.edu.sl',
+                  label: 'Student Institutional Email',
+                  hint: 'first.last${AppConstants.studentEmailDomain}',
                   prefixIcon: Icons.email_outlined,
                   keyboardType: TextInputType.emailAddress,
                   onChanged: (_) => _emailManuallyEdited = true,
                   validator: (v) {
                     final email = (v ?? '').trim().toLowerCase();
                     if (!email.contains('@') ||
-                        !email.endsWith(AppConstants.allowedEmailDomain)) {
-                      return 'Must end with ${AppConstants.allowedEmailDomain}.';
+                        !email.endsWith(AppConstants.studentEmailDomain)) {
+                      return 'Must end with ${AppConstants.studentEmailDomain}.';
                     }
                     return null;
                   },

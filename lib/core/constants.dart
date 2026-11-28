@@ -10,16 +10,28 @@ class AppConstants {
   static const String moduleCode = 'PROG 202 - Software Engineering';
   static const String appVersion = '1.0.2+3';
   static const String logoAssetPath = 'assets/app_icon.png';
+
+  // Allowed institutional email domains
+  static const String adminEmailDomain = '@limkokwing.admin.sl';
+  static const String lecturerEmailDomain = '@limkokwing.edu.sl';
+  static const String staffEmailDomain = '@limkokwing.edu.sl';
+  static const String studentEmailDomain = '@limkokwing.stu.sl';
   static const String allowedEmailDomain = '@limkokwing.edu.sl';
 
+  static const List<String> allowedDomains = [
+    adminEmailDomain,
+    lecturerEmailDomain,
+    studentEmailDomain,
+  ];
+
   // Default prototype accounts (also documented in README.md)
-  static const String adminEmail = 'admin@limkokwing.edu.sl';
+  static const String adminEmail = 'admin@limkokwing.admin.sl';
   static const String adminPassword = 'admin123';
 
   static const String lecturerEmail = 'lecturer@limkokwing.edu.sl';
   static const String lecturerPassword = 'lec123';
 
-  static const String studentEmail = 'student@limkokwing.edu.sl';
+  static const String studentEmail = 'student@limkokwing.stu.sl';
   static const String studentPassword = 'stu123';
 
   // Roles

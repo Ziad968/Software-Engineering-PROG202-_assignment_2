@@ -1,3 +1,4 @@
+import '../core/constants.dart';
 import '../utils/grade_calculator.dart';
 
 /// Represents a registered student and their module marks.
@@ -7,8 +8,8 @@ class Student {
   final String lastName;
   final String email;
   final String programme;
-   String level;
-   String classCode;
+  String level;
+  String classCode;
   final Map<String, double> marks;
 
   Student({
@@ -26,11 +27,21 @@ class Student {
     required Map<String, dynamic> studentRow,
     List<Map<String, dynamic>> markRows = const [],
   }) {
+    final rawFirst = (studentRow['first_name'] ?? '').toString().trim();
+    final rawLast = (studentRow['last_name'] ?? '').toString().trim();
     final fullName = (studentRow['full_name'] ?? '').toString().trim();
-    final parts =
-        fullName.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
-    final firstName = parts.isNotEmpty ? parts.first : fullName;
-    final lastName = parts.length > 1 ? parts.sublist(1).join(' ') : '';
+
+    String firstName = rawFirst;
+    String lastName = rawLast;
+
+    if (firstName.isEmpty && fullName.isNotEmpty) {
+      final parts =
+          fullName.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+      firstName = parts.isNotEmpty ? parts.first : fullName;
+      if (lastName.isEmpty && parts.length > 1) {
+        lastName = parts.sublist(1).join(' ');
+      }
+    }
 
     final marksMap = <String, double>{};
     for (final row in markRows) {
@@ -47,10 +58,14 @@ class Student {
     final rawEmail =
         (studentRow['email'] ?? '').toString().trim().toLowerCase();
     final rawClass =
-        (studentRow['class_group'] ?? studentRow['class_code'] ?? '12O1')
+        (studentRow['class_code'] ?? studentRow['class_group'] ?? '12O1')
             .toString()
             .trim()
             .toUpperCase();
+    final rawLevel =
+        (studentRow['level'] ?? studentRow['academic_level'] ?? '')
+            .toString()
+            .trim();
 
     return Student(
       studentId: rawId,
@@ -60,7 +75,7 @@ class Student {
           ? rawEmail
           : buildDefaultEmail(firstName, lastName),
       programme: (studentRow['programme'] ?? '').toString().trim(),
-      level: (studentRow['academic_level'] ?? '').toString().trim(),
+      level: rawLevel,
       classCode: rawClass.isNotEmpty ? rawClass : '12O1',
       marks: marksMap,
     );
@@ -70,8 +85,8 @@ class Student {
     final f = first.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
     final l = last.trim().toLowerCase().replaceAll(RegExp(r'\s+'), '');
     if (f.isEmpty && l.isEmpty) return '';
-    if (l.isEmpty) return '$f@limkokwing.edu.sl';
-    return '$f.$l@limkokwing.edu.sl';
+    if (l.isEmpty) return '$f${AppConstants.studentEmailDomain}';
+    return '$f.$l${AppConstants.studentEmailDomain}';
   }
 
   static bool isValidStudentId(String id) {
@@ -79,19 +94,20 @@ class Student {
   }
 
   static bool isValidClassCode(String code) {
-    return RegExp(r'^[12][1-9]O[1-5]$').hasMatch(code.trim().toUpperCase());
+    return RegExp(r'^[12][1-4]O[1-5]$').hasMatch(code.trim().toUpperCase());
   }
 
   Map<String, dynamic> toSupabaseMap({String? email, String? emailOverride}) {
-    final resolved = (emailOverride ?? email ?? this.email).trim().toLowerCase();
+    final resolved =
+        (emailOverride ?? email ?? resolvedEmail).trim().toLowerCase();
     return {
       'student_id': studentId.trim().toUpperCase(),
-      'full_name': fullName.trim(),
+      'first_name': firstName.trim(),
+      'last_name': lastName.trim(),
       if (resolved.isNotEmpty) 'email': resolved,
       'programme': programme.trim(),
-      'academic_level': level.trim(),
-      'class_group': classCode.trim().toUpperCase(),
-      'is_active': true,
+      'level': level.trim(),
+      'class_code': classCode.trim().toUpperCase(),
     };
   }
 

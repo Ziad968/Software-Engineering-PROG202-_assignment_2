@@ -1,3 +1,5 @@
+import '../core/constants.dart';
+
 /// Form field validation helpers matching Criterion 5 rules.
 class Validators {
   Validators._();
@@ -9,12 +11,35 @@ class Validators {
     return null;
   }
 
-  static String? email(String? value) {
+  static String? email(String? value, {String? expectedDomain}) {
     final req = requiredField(value, 'Email');
     if (req != null) return req;
+    final normalized = value!.trim().toLowerCase();
     final regex = RegExp(r'^[\w\.-]+@[\w\.-]+\.[a-zA-Z]{2,}$');
-    if (!regex.hasMatch(value!.trim())) {
+    if (!regex.hasMatch(normalized)) {
       return 'Enter a valid email address';
+    }
+    if (expectedDomain != null) {
+      if (!normalized.endsWith(expectedDomain.toLowerCase())) {
+        return 'Must end with $expectedDomain';
+      }
+      return null;
+    }
+    final matchesAny = AppConstants.allowedDomains
+        .any((d) => normalized.endsWith(d.toLowerCase()));
+    if (!matchesAny) {
+      return 'Use ${AppConstants.lecturerEmailDomain} or${AppConstants.studentEmailDomain}';
+    }
+    return null;
+  }
+
+  static String? lecturerUsername(String? value) {
+    final req = requiredField(value, 'Username');
+    if (req != null) return req;
+    final trimmed = value!.trim();
+    final regex = RegExp(r'^[a-zA-Z0-9._-]{2,30}$');
+    if (!regex.hasMatch(trimmed)) {
+      return 'Use 2-30 letters, numbers, ".", "_" or "-"';
     }
     return null;
   }
@@ -45,7 +70,7 @@ class Validators {
     final trimmed = value!.trim();
     final regex = RegExp(r'^[A-Za-z\s]{2,30}$');
     if (!regex.hasMatch(trimmed)) {
-      return '$fieldName must contain letters only (2-30 characters)';
+      return '$fieldName must contain letters only (no numbers or symbols)';
     }
     return null;
   }

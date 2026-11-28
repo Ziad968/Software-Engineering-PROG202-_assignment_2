@@ -70,9 +70,12 @@ class _LoginScreenState extends State<LoginScreen> {
     ResultsService.instance.setSession(
       email: result.account!.email,
       role: result.account!.role,
+      userName: result.account!.name,
     );
 
-    await ResultsService.instance.syncFromSupabase();
+    // Sync initial data and start Realtime in background for faster login transition.
+    ResultsService.instance.startRealtimeSync();
+    ResultsService.instance.syncFromSupabase(silent: true);
 
     if (!mounted) return;
     setState(() => _isSubmitting = false);
@@ -173,7 +176,7 @@ class _LoginScreenState extends State<LoginScreen> {
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: Text(
-                      'Institutional ${AppConstants.allowedEmailDomain} accounts only. New accounts are provisioned by the Administrator.',
+                      'Institutional ${AppConstants.lecturerEmailDomain} (staff) and ${AppConstants.studentEmailDomain} (students) accounts only.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(
                         color: AppColors.primaryDark,

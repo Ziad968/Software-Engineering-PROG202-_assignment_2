@@ -12,10 +12,18 @@ class Module {
 
   /// Creates a [Module] instance from a Supabase `modules` table row.
   factory Module.fromMap(Map<String, dynamic> map) {
+    final rawCredits = map['credits'];
+    int parsedCredits = 3;
+    if (rawCredits is num) {
+      parsedCredits = rawCredits.toInt();
+    } else if (rawCredits != null) {
+      parsedCredits = int.tryParse(rawCredits.toString().trim()) ?? 3;
+    }
+
     return Module(
       code: (map['module_code'] ?? '').toString().trim().toUpperCase(),
-      name: (map['module_name'] ?? '').toString().trim(),
-      credits: (map['credits'] as num?)?.toInt() ?? 3,
+      name: (map['module_name'] ?? map['name'] ?? '').toString().trim(),
+      credits: parsedCredits.clamp(1, 10),
     );
   }
 
@@ -24,7 +32,7 @@ class Module {
     return {
       'module_code': code.trim().toUpperCase(),
       'module_name': name.trim(),
-      'credits': credits,
+      'credits': credits.clamp(1, 10),
     };
   }
 }

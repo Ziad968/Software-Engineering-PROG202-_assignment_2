@@ -22,6 +22,7 @@ class _RegisterModuleScreenState extends State<RegisterModuleScreen> {
   final _codeController = TextEditingController();
   final _nameController = TextEditingController();
   int _credits = 3;
+  bool _isSaving = false;
 
   @override
   void dispose() {
@@ -31,6 +32,7 @@ class _RegisterModuleScreenState extends State<RegisterModuleScreen> {
   }
 
   void _clearForm() {
+    if (_isSaving) return;
     _formKey.currentState?.reset();
     _codeController.clear();
     _nameController.clear();
@@ -38,9 +40,12 @@ class _RegisterModuleScreenState extends State<RegisterModuleScreen> {
   }
 
   void _submit() {
+    if (_isSaving) return;
     if (!(_formKey.currentState?.validate() ?? false)) {
       return;
     }
+
+    setState(() => _isSaving = true);
 
     final module = Module(
       code: _codeController.text.trim().toUpperCase(),
@@ -49,6 +54,10 @@ class _RegisterModuleScreenState extends State<RegisterModuleScreen> {
     );
 
     final added = ResultsService.instance.addModule(module);
+
+    if (!mounted) return;
+    setState(() => _isSaving = false);
+
     if (!added) {
       UIHelpers.showSnackBar(
         context,
@@ -110,16 +119,16 @@ class _RegisterModuleScreenState extends State<RegisterModuleScreen> {
                 ),
                 const SizedBox(height: 22),
                 AppButton(
-                  label: 'Save Module',
+                  label: _isSaving ? 'Saving...' : 'Save Module',
                   icon: Icons.save,
-                  onPressed: _submit,
+                  onPressed: _isSaving ? null : _submit,
                 ),
                 const SizedBox(height: 10),
                 AppButton(
                   label: 'Clear Form',
                   icon: Icons.refresh,
                   isOutlined: true,
-                  onPressed: _clearForm,
+                  onPressed: _isSaving ? null : _clearForm,
                 ),
               ],
             ),

@@ -25,12 +25,15 @@ class StudentDetailScreen extends StatefulWidget {
 
 class _StudentDetailScreenState extends State<StudentDetailScreen> {
   bool _isDeleting = false;
+  bool _isUpdatingClass = false;
 
   Future<void> _showEditClassAndSemesterDialog(
     BuildContext context,
     ResultsService service,
     Student student,
   ) async {
+    if (_isUpdatingClass) return;
+
     final current = student.classCode.toUpperCase();
     String semester =
         current.length >= 4 && AppConstants.semesters.contains(current[0])
@@ -49,7 +52,7 @@ class _StudentDetailScreenState extends State<StudentDetailScreen> {
         ? student.level
         : 'Year $year - Semester $semester';
 
-    final result = await showDialog<Map<String, String>>(
+    final result = await showDialog(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -79,7 +82,8 @@ class _StudentDetailScreenState extends State<StudentDetailScreen> {
                       if (val != null) {
                         setDialogState(() {
                           semester = val;
-                          final candidateLevel = 'Year $year - Semester $semester';
+                          final candidateLevel =
+                              'Year $year - Semester $semester';
                           if (AppConstants.academicLevels
                               .contains(candidateLevel)) {
                             selectedLevel = candidateLevel;
@@ -102,7 +106,8 @@ class _StudentDetailScreenState extends State<StudentDetailScreen> {
                       if (val != null) {
                         setDialogState(() {
                           year = val;
-                          final candidateLevel = 'Year $year - Semester $semester';
+                          final candidateLevel =
+                              'Year $year - Semester $semester';
                           if (AppConstants.academicLevels
                               .contains(candidateLevel)) {
                             selectedLevel = candidateLevel;
@@ -175,17 +180,24 @@ class _StudentDetailScreenState extends State<StudentDetailScreen> {
 
     if (result == null || !context.mounted) return;
 
+    final classCodeStr =
+        (result['classCode'] ?? '').toString().trim().toUpperCase();
+    final levelStr = (result['level'] ?? '').toString().trim();
+
+    setState(() => _isUpdatingClass = true);
     final updated = await service.updateStudentClassAndLevel(
-  studentId: student.studentId,
-  newClassCode: result['classCode']!,
-  newLevel: result['level']!,
-);
+      studentId: student.studentId,
+      newClassCode: classCodeStr,
+      newLevel: levelStr,
+    );
 
     if (!context.mounted) return;
+    setState(() => _isUpdatingClass = false);
+
     if (updated) {
       UIHelpers.showSnackBar(
         context,
-        'Updated to ${result['classCode']} (${result['level']})',
+        'Updated to $classCodeStr ($levelStr)',
       );
     } else {
       UIHelpers.showSnackBar(
@@ -216,7 +228,7 @@ class _StudentDetailScreenState extends State<StudentDetailScreen> {
 
     setState(() => _isDeleting = true);
     final deleted = service.deleteStudent(studentId);
-    await Future<void>.delayed(const Duration(milliseconds: 120));
+    await Future<void>.delayed(const Duration(milliseconds: 150));
 
     if (!context.mounted) return;
     setState(() => _isDeleting = false);
@@ -353,16 +365,25 @@ class _StudentDetailScreenState extends State<StudentDetailScreen> {
                         if (service.canRecordMarks)
                           IconButton(
                             tooltip: 'Edit Class & Semester',
-                            icon: const Icon(
-                              Icons.edit_outlined,
-                              size: 18,
-                              color: AppColors.primaryRed,
-                            ),
-                            onPressed: () => _showEditClassAndSemesterDialog(
-                              context,
-                              service,
-                              student,
-                            ),
+                            icon: _isUpdatingClass
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
+                                  )
+                                : const Icon(
+                                    Icons.edit_outlined,
+                                    size: 18,
+                                    color: AppColors.primaryRed,
+                                  ),
+                            onPressed: _isUpdatingClass
+                                ? null
+                                : () => _showEditClassAndSemesterDialog(
+                                      context,
+                                      service,
+                                      student,
+                                    ),
                           ),
                       ],
                     ),

@@ -1,0 +1,491 @@
+-- ============================================================================
+-- LSRMS (Limkokwing Student Results Management System)
+-- Full Clean Reset + Schema + Triggers + Procedures + Views + RLS + Seed Data
+-- ============================================================================
+
+-- 1. Drop old views, tables, functions, and sequence in public schema
+DROP VIEW IF EXISTS public.accounts_overview_view CASCADE;
+DROP VIEW IF EXISTS public.module_performance_view CASCADE;
+DROP VIEW IF EXISTS public.student_results_summary CASCADE;
+
+DROP TABLE IF EXISTS public.marks CASCADE;
+DROP TABLE IF EXISTS public.students CASCADE;
+DROP TABLE IF EXISTS public.modules CASCADE;
+DROP TABLE IF EXISTS public.profiles CASCADE;
+
+DROP FUNCTION IF EXISTS public.trg_validate_and_clean_profile() CASCADE;
+DROP FUNCTION IF EXISTS public.trg_validate_and_clean_student() CASCADE;
+DROP FUNCTION IF EXISTS public.trg_validate_and_clean_module() CASCADE;
+DROP FUNCTION IF EXISTS public.trg_compute_mark_grade() CASCADE;
+DROP FUNCTION IF EXISTS public.upsert_student_mark(TEXT, TEXT, NUMERIC) CASCADE;
+DROP FUNCTION IF EXISTS public.update_student_class_level(TEXT, TEXT, TEXT) CASCADE;
+DROP FUNCTION IF EXISTS public.set_user_online_status(TEXT, BOOLEAN) CASCADE;
+DROP FUNCTION IF EXISTS public.compute_lsrms_grade(NUMERIC) CASCADE;
+
+DROP SEQUENCE IF EXISTS public.student_id_seq CASCADE;
+
+-- 2. Sequence for 90500xxxx student IDs
+CREATE SEQUENCE public.student_id_seq
+    START WITH 3
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+-- 3. Tables
+CREATE TABLE public.profiles (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    full_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'Student',
+    linked_student_id TEXT,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    is_online BOOLEAN NOT NULL DEFAULT FALSE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_profiles_role CHECK (role IN ('Administrator', 'Lecturer', 'Student')),
+    CONSTRAINT chk_profiles_email_format CHECK (email ~* '^[a-z0-9._-]+@limkokwing\.(admin\.sl|edu\.sl|stu\.sl)$'),
+    CONSTRAINT chk_profiles_password_len CHECK (char_length(password) >= 6),
+    CONSTRAINT chk_profiles_name_letters_only CHECK (full_name ~ '^[A-Za-z ]{2,80}$')
+);
+
+CREATE TABLE public.students (
+    student_id TEXT PRIMARY KEY,
+    first_name TEXT NOT NULL,
+    last_name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    programme TEXT NOT NULL,
+    level TEXT NOT NULL,
+    class_code TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_students_id_format CHECK (student_id ~ '^90500[0-9]{4}$'),
+    CONSTRAINT chk_students_first_name_letters CHECK (first_name ~ '^[A-Za-z ]{2,40}$'),
+    CONSTRAINT chk_students_last_name_letters CHECK (last_name ~ '^[A-Za-z ]{2,40}$'),
+    CONSTRAINT chk_students_email_format CHECK (email ~* '^[a-z0-9._-]+@limkokwing\.stu\.sl$'),
+    CONSTRAINT chk_students_class_code CHECK (class_code ~ '^[12][1-4]O[1-5]$')
+);
+
+CREATE TABLE public.modules (
+    module_code TEXT PRIMARY KEY,
+    module_name TEXT NOT NULL,
+    credits INTEGER NOT NULL DEFAULT 3,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_modules_code_format CHECK (module_code ~ '^[A-Z]{2,6}[0-9]{2,4}$'),
+    CONSTRAINT chk_modules_name_len CHECK (char_length(trim(module_name)) >= 3),
+    CONSTRAINT chk_modules_credits CHECK (credits BETWEEN 1 AND 10)
+);
+
+CREATE TABLE public.marks (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    student_id TEXT NOT NULL REFERENCES public.students(student_id) ON DELETE CASCADE,
+    module_code TEXT NOT NULL REFERENCES public.modules(module_code) ON DELETE CASCADE,
+    score NUMERIC(5,2) NOT NULL,
+    grade TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT chk_marks_score_range CHECK (score >= 0 AND score <= 100),
+    CONSTRAINT uq_marks_student_module UNIQUE (student_id, module_code)
+);
+
+ALTER TABLE public.profiles
+    ADD CONSTRAINT fk_profiles_linked_student
+    FOREIGN KEY (linked_student_id)
+    REFERENCES public.students(student_id)
+    ON UPDATE CASCADE
+    ON DELETE SET NULL;
+
+-- Indexes
+CREATE INDEX idx_students_class_code ON public.students(class_code);
+CREATE INDEX idx_marks_student_id ON public.marks(student_id);
+CREATE INDEX idx_marks_module_code ON public.marks(module_code);
+CREATE INDEX idx_profiles_role ON public.profiles(role);
+
+-- 4. Grade scale helper function
+CREATE OR REPLACE FUNCTION public.compute_lsrms_grade(p_score NUMERIC)
+RETURNS TEXT
+LANGUAGE plpgsql
+IMMUTABLE
+AS $$
+BEGIN
+    IF p_score >= 80 THEN RETURN 'A';
+    ELSIF p_score >= 75 THEN RETURN 'A-';
+    ELSIF p_score >= 70 THEN RETURN 'B+';
+    ELSIF p_score >= 65 THEN RETURN 'B';
+    ELSIF p_score >= 60 THEN RETURN 'B-';
+    ELSIF p_score >= 55 THEN RETURN 'C+';
+    ELSIF p_score >= 50 THEN RETURN 'C';
+    ELSIF p_score >= 45 THEN RETURN 'C-';
+    ELSIF p_score >= 40 THEN RETURN 'D';
+    ELSE RETURN 'F';
+    END IF;
+END;
+$$;
+
+-- 5. Validation, normalization & grade triggers
+CREATE OR REPLACE FUNCTION public.trg_validate_and_clean_profile()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.full_name := regexp_replace(trim(NEW.full_name), '\s+', ' ', 'g');
+    NEW.email := lower(trim(NEW.email));
+    NEW.role := initcap(trim(NEW.role));
+
+    IF NEW.role = 'Administrator' THEN
+        IF NEW.email !~ '@limkokwing\.admin\.sl$' THEN
+            RAISE EXCEPTION 'Administrator email must end with @limkokwing.admin.sl';
+        END IF;
+    ELSIF NEW.role = 'Lecturer' THEN
+        IF NEW.email !~ '@limkokwing\.edu\.sl$' THEN
+            RAISE EXCEPTION 'Lecturer email must end with @limkokwing.edu.sl';
+        END IF;
+    ELSIF NEW.role = 'Student' THEN
+        IF NEW.email !~ '@limkokwing\.stu\.sl$' THEN
+            RAISE EXCEPTION 'Student email must end with @limkokwing.stu.sl';
+        END IF;
+    ELSE
+        RAISE EXCEPTION 'Invalid role: %', NEW.role;
+    END IF;
+
+    IF NEW.full_name !~ '^[A-Za-z ]{2,80}$' THEN
+        RAISE EXCEPTION 'Name must contain English letters and spaces only (no numbers or symbols)';
+    END IF;
+
+    IF char_length(NEW.password) < 6 THEN
+        RAISE EXCEPTION 'Password must be at least 6 characters long';
+    END IF;
+
+    IF NEW.linked_student_id IS NOT NULL AND trim(NEW.linked_student_id) <> '' THEN
+        NEW.linked_student_id := upper(trim(NEW.linked_student_id));
+        IF NEW.linked_student_id !~ '^90500[0-9]{4}$' THEN
+            RAISE EXCEPTION 'Invalid linked_student_id format. Expected 90500xxxx';
+        END IF;
+    ELSE
+        NEW.linked_student_id := NULL;
+    END IF;
+
+    IF TG_OP = 'INSERT' THEN
+        NEW.is_online := FALSE;
+    END IF;
+
+    NEW.updated_at := NOW();
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.trg_validate_and_clean_student()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF NEW.student_id IS NULL OR trim(NEW.student_id) = '' THEN
+        NEW.student_id := '90500' || lpad(nextval('public.student_id_seq')::TEXT, 4, '0');
+    ELSE
+        NEW.student_id := upper(trim(NEW.student_id));
+    END IF;
+
+    IF NEW.student_id !~ '^90500[0-9]{4}$' THEN
+        RAISE EXCEPTION 'Student ID must match format 90500xxxx (e.g. 905000001)';
+    END IF;
+
+    NEW.first_name := regexp_replace(trim(NEW.first_name), '\s+', ' ', 'g');
+    NEW.last_name := regexp_replace(trim(NEW.last_name), '\s+', ' ', 'g');
+    NEW.email := lower(trim(NEW.email));
+    NEW.class_code := upper(trim(NEW.class_code));
+    NEW.level := trim(NEW.level);
+    NEW.programme := trim(NEW.programme);
+
+    IF NEW.first_name !~ '^[A-Za-z ]{2,40}$' OR NEW.last_name !~ '^[A-Za-z ]{2,40}$' THEN
+        RAISE EXCEPTION 'Student first and last names must contain letters only (no numbers or symbols)';
+    END IF;
+
+    IF NEW.email !~ '@limkokwing\.stu\.sl$' THEN
+        RAISE EXCEPTION 'Student email must end with @limkokwing.stu.sl';
+    END IF;
+
+    IF NEW.class_code !~ '^[12][1-4]O[1-5]$' THEN
+        RAISE EXCEPTION 'Invalid class_code format. Expected [Semester 1-2][Year 1-4]O[Section 1-5], e.g. 12O3';
+    END IF;
+
+    NEW.updated_at := NOW();
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.trg_validate_and_clean_module()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.module_code := upper(trim(NEW.module_code));
+    NEW.module_name := regexp_replace(trim(NEW.module_name), '\s+', ' ', 'g');
+
+    IF NEW.module_code !~ '^[A-Z]{2,6}[0-9]{2,4}$' THEN
+        RAISE EXCEPTION 'Module code must be letters followed by digits, e.g. PROG202';
+    END IF;
+
+    IF char_length(NEW.module_name) < 3 THEN
+        RAISE EXCEPTION 'Module name must be at least 3 characters';
+    END IF;
+
+    IF NEW.credits < 1 OR NEW.credits > 10 THEN
+        RAISE EXCEPTION 'Credits must be between 1 and 10';
+    END IF;
+
+    NEW.updated_at := NOW();
+    RETURN NEW;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.trg_compute_mark_grade()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    NEW.student_id := upper(trim(NEW.student_id));
+    NEW.module_code := upper(trim(NEW.module_code));
+
+    IF NEW.score < 0 OR NEW.score > 100 THEN
+        RAISE EXCEPTION 'Mark score must be between 0 and 100';
+    END IF;
+
+    NEW.grade := public.compute_lsrms_grade(NEW.score);
+    NEW.updated_at := NOW();
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER before_profile_write
+    BEFORE INSERT OR UPDATE ON public.profiles
+    FOR EACH ROW
+    EXECUTE FUNCTION public.trg_validate_and_clean_profile();
+
+CREATE TRIGGER before_student_write
+    BEFORE INSERT OR UPDATE ON public.students
+    FOR EACH ROW
+    EXECUTE FUNCTION public.trg_validate_and_clean_student();
+
+CREATE TRIGGER before_module_write
+    BEFORE INSERT OR UPDATE ON public.modules
+    FOR EACH ROW
+    EXECUTE FUNCTION public.trg_validate_and_clean_module();
+
+CREATE TRIGGER before_mark_write
+    BEFORE INSERT OR UPDATE ON public.marks
+    FOR EACH ROW
+    EXECUTE FUNCTION public.trg_compute_mark_grade();
+
+-- 6. Stored Procedures / Functions
+CREATE OR REPLACE FUNCTION public.upsert_student_mark(
+    p_student_id TEXT,
+    p_module_code TEXT,
+    p_score NUMERIC
+)
+RETURNS TABLE (
+    student_id TEXT,
+    module_code TEXT,
+    score NUMERIC,
+    grade TEXT
+)
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    v_grade TEXT;
+BEGIN
+    IF p_score < 0 OR p_score > 100 THEN
+        RAISE EXCEPTION 'Score must be between 0 and 100';
+    END IF;
+
+    v_grade := public.compute_lsrms_grade(p_score);
+
+    INSERT INTO public.marks (student_id, module_code, score, grade)
+    VALUES (upper(trim(p_student_id)), upper(trim(p_module_code)), p_score, v_grade)
+    ON CONFLICT (student_id, module_code)
+    DO UPDATE SET
+        score = EXCLUDED.score,
+        grade = EXCLUDED.grade,
+        updated_at = NOW();
+
+    RETURN QUERY
+    SELECT m.student_id, m.module_code, m.score, m.grade
+    FROM public.marks m
+    WHERE m.student_id = upper(trim(p_student_id))
+      AND m.module_code = upper(trim(p_module_code));
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.update_student_class_level(
+    p_student_id TEXT,
+    p_class_code TEXT,
+    p_level TEXT
+)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    UPDATE public.students
+    SET class_code = upper(trim(p_class_code)),
+        level = trim(p_level),
+        updated_at = NOW()
+    WHERE student_id = upper(trim(p_student_id));
+
+    IF NOT FOUND THEN
+        RAISE EXCEPTION 'Student % not found', p_student_id;
+    END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION public.set_user_online_status(
+    p_email TEXT,
+    p_is_online BOOLEAN
+)
+RETURNS VOID
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    UPDATE public.profiles
+    SET is_online = COALESCE(p_is_online, FALSE),
+        updated_at = NOW()
+    WHERE lower(trim(email)) = lower(trim(p_email));
+END;
+$$;
+
+-- 7. Views
+CREATE OR REPLACE VIEW public.student_results_summary AS
+SELECT
+    s.student_id,
+    s.first_name,
+    s.last_name,
+    (s.first_name || ' ' || s.last_name) AS full_name,
+    s.email,
+    s.programme,
+    s.level,
+    s.class_code,
+    COUNT(m.id)::INTEGER AS modules_count,
+    ROUND(COALESCE(AVG(m.score), 0), 2) AS average_score,
+    CASE
+        WHEN COUNT(m.id) = 0 THEN 'N/A'
+        ELSE public.compute_lsrms_grade(AVG(m.score))
+    END AS overall_grade,
+    CASE
+        WHEN COUNT(m.id) = 0 THEN 'Pending'
+        WHEN AVG(m.score) >= 50 THEN 'Passed'
+        ELSE 'Needs Review'
+    END AS standing
+FROM public.students s
+LEFT JOIN public.marks m ON m.student_id = s.student_id
+GROUP BY
+    s.student_id, s.first_name, s.last_name,
+    s.email, s.programme, s.level, s.class_code;
+
+CREATE OR REPLACE VIEW public.module_performance_view AS
+SELECT
+    mod.module_code,
+    mod.module_name,
+    mod.credits,
+    COUNT(mk.id)::INTEGER AS graded_students_count,
+    ROUND(AVG(mk.score), 2) AS average_score,
+    MAX(mk.score) AS highest_score,
+    MIN(mk.score) AS lowest_score
+FROM public.modules mod
+LEFT JOIN public.marks mk ON mk.module_code = mod.module_code
+GROUP BY
+    mod.module_code, mod.module_name, mod.credits;
+
+CREATE OR REPLACE VIEW public.accounts_overview_view AS
+SELECT
+    id,
+    full_name,
+    email,
+    role,
+    linked_student_id,
+    is_active,
+    is_online,
+    updated_at
+FROM public.profiles;
+
+-- 8. Row Level Security
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.students ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.modules ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.marks ENABLE ROW LEVEL SECURITY;
+
+CREATE POLICY "Allow all on profiles" ON public.profiles
+    FOR ALL USING (true) WITH CHECK (true);
+
+CREATE POLICY "Allow all on students" ON public.students
+    FOR ALL USING (true) WITH CHECK (true);
+
+CREATE POLICY "Allow all on modules" ON public.modules
+    FOR ALL USING (true) WITH CHECK (true);
+
+CREATE POLICY "Allow all on marks" ON public.marks
+    FOR ALL USING (true) WITH CHECK (true);
+
+-- 9. Enable Realtime on core tables
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND tablename = 'profiles'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.profiles;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND tablename = 'students'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.students;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND tablename = 'modules'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.modules;
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_publication_tables
+        WHERE pubname = 'supabase_realtime' AND tablename = 'marks'
+    ) THEN
+        ALTER PUBLICATION supabase_realtime ADD TABLE public.marks;
+    END IF;
+END
+$$;
+
+-- 10. Seed Data: Admin + Lecturer + 2 Sample Students (Zeyad & Amani) + Modules + Marks
+INSERT INTO public.modules (module_code, module_name, credits)
+VALUES
+    ('PROG202', 'Software Engineering', 4),
+    ('DBSY201', 'Database Management Systems', 3),
+    ('NETW203', 'Computer Networks', 3),
+    ('WEBD204', 'Web Application Development', 3),
+    ('MATH102', 'Discrete Mathematics', 3)
+ON CONFLICT (module_code) DO NOTHING;
+
+INSERT INTO public.students (student_id, first_name, last_name, email, programme, level, class_code)
+VALUES
+    ('905000001', 'Zeyad', 'Elgabry', 'zeyad.elgabry@limkokwing.stu.sl', 'BSc (Hons) Software Engineering', 'Year 2 - Semester 1', '12O3'),
+    ('905000002', 'Amani', 'Kamara', 'amani.kamara@limkokwing.stu.sl', 'BSc (Hons) Software Engineering', 'Year 2 - Semester 1', '12O1')
+ON CONFLICT (student_id) DO NOTHING;
+
+INSERT INTO public.marks (student_id, module_code, score, grade)
+VALUES
+    ('905000001', 'PROG202', 91, 'A'),
+    ('905000001', 'DBSY201', 86, 'A'),
+    ('905000002', 'PROG202', 84, 'A'),
+    ('905000002', 'DBSY201', 78, 'A-')
+ON CONFLICT (student_id, module_code) DO NOTHING;
+
+INSERT INTO public.profiles (full_name, email, password, role, linked_student_id, is_active, is_online)
+VALUES
+    ('System Administrator', 'admin@limkokwing.admin.sl', 'admin123', 'Administrator', NULL, TRUE, FALSE),
+    ('Course Lecturer', 'lecturer@limkokwing.edu.sl', 'lec123', 'Lecturer', NULL, TRUE, FALSE),
+    ('Zeyad Elgabry', 'zeyad.elgabry@limkokwing.stu.sl', 'stu123', 'Student', '905000001', TRUE, FALSE),
+    ('Amani Kamara', 'amani.kamara@limkokwing.stu.sl', 'stu123', 'Student', '905000002', TRUE, FALSE)
+ON CONFLICT (email) DO NOTHING;

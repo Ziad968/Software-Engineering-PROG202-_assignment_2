@@ -18,7 +18,7 @@ class HomeShell extends StatefulWidget {
   State<HomeShell> createState() => _HomeShellState();
 }
 
-class _HomeShellState extends State<HomeShell> {
+class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
   int _currentIndex = 0;
 
   static const List<String> _titles = [
@@ -34,6 +34,32 @@ class _HomeShellState extends State<HomeShell> {
     ModulesPage(),
     SummaryPage(),
   ];
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    ResultsService.instance.startRealtimeSync();
+    ResultsService.instance.setCurrentUserOnlineStatus(true);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (ResultsService.instance.currentUserEmail.isEmpty) return;
+    if (state == AppLifecycleState.resumed) {
+      ResultsService.instance.setCurrentUserOnlineStatus(true);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      ResultsService.instance.setCurrentUserOnlineStatus(false);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    ResultsService.instance.stopRealtimeSync();
+    super.dispose();
+  }
 
   Future<void> _handleSync() async {
     final service = ResultsService.instance;
@@ -93,7 +119,7 @@ class _HomeShellState extends State<HomeShell> {
               if (service.isAdmin)
                 Tooltip(
                   message:
-                      'Active: ${service.activeAccountsCount} • Inactive: ${service.inactiveAccountsCount}',
+                      'Online: ${service.onlineAccountsCount} • Offline: ${service.offlineAccountsCount}',
                   child: Center(
                     child: Container(
                       margin: const EdgeInsets.only(right: 4),
@@ -115,7 +141,7 @@ class _HomeShellState extends State<HomeShell> {
                           ),
                           const SizedBox(width: 4),
                           Text(
-                            '${service.activeAccountsCount}',
+                            '${service.onlineAccountsCount}',
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.bold,

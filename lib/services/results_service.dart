@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import '../core/constants.dart';
+import '../core/supabase_config.dart';
 import '../models/module.dart';
 import '../models/student.dart';
 import '../utils/grade_calculator.dart';
@@ -13,6 +16,7 @@ class UserAccount {
   String role; // 'Administrator', 'Lecturer', 'Student'
   final String? linkedStudentId;
   bool isActive;
+  bool isOnline;
 
   UserAccount({
     required this.name,
@@ -21,6 +25,7 @@ class UserAccount {
     required this.role,
     this.linkedStudentId,
     this.isActive = true,
+    this.isOnline = false,
   });
 }
 
@@ -33,7 +38,7 @@ class AuthResult {
 }
 
 /// Singleton state & business logic layer holding students, modules, marks,
-/// user accounts, role-based permissions, and Supabase persistence.
+/// user accounts, role-based permissions, Realtime listener, and Supabase persistence.
 class ResultsService extends ChangeNotifier {
   ResultsService._internal() {
     _seedInitialData();
@@ -49,7 +54,11 @@ class ResultsService extends ChangeNotifier {
 
   String _currentUserEmail = '';
   String _currentUserRole = AppConstants.roleAdministrator;
+  String _currentUserNameOverride = '';
   bool _isSyncing = false;
+
+  RealtimeChannel? _realtimeChannel;
+  Timer? _realtimeDebounce;
 
   List<Student> get students => List.unmodifiable(_students);
   List<Module> get modules => List.unmodifiable(_modules);
@@ -57,6 +66,34 @@ class ResultsService extends ChangeNotifier {
   String get currentUserEmail => _currentUserEmail;
   String get currentUserRole => _currentUserRole;
   bool get isSyncing => _isSyncing;
+
+  /// Resolves the display name for personalized greetings.
+  String get currentUserName {
+    final acc = currentAccount;
+    if (acc != null && acc.name.trim().isNotEmpty) {
+      return _extractFirstName(acc.name.trim());
+    }
+    final stu = currentStudentRecord;
+    if (stu != null && stu.firstName.trim().isNotEmpty) {
+      return stu.firstName.trim();
+    }
+    if (_currentUserNameOverride.trim().isNotEmpty) {
+      return _extractFirstName(_currentUserNameOverride.trim());
+    }
+    if (_currentUserEmail.contains('@')) {
+      final localPart = _currentUserEmail.split('@').first.trim();
+      final token = localPart.split(RegExp(r'[._-]')).first;
+      if (token.isNotEmpty) {
+        return token[0].toUpperCase() + token.substring(1);
+      }
+    }
+    return _currentUserRole;
+  }
+
+  String _extractFirstName(String fullName) {
+    final parts = fullName.trim().split(RegExp(r'\s+'));
+    return parts.isNotEmpty && parts.first.isNotEmpty ? parts.first : fullName;
+  }
 
   bool get isAdmin => _currentUserRole == AppConstants.roleAdministrator;
   bool get isLecturer => _currentUserRole == AppConstants.roleLecturer;
@@ -69,6 +106,9 @@ class ResultsService extends ChangeNotifier {
 
   int get activeAccountsCount => _accounts.where((a) => a.isActive).length;
   int get inactiveAccountsCount => _accounts.where((a) => !a.isActive).length;
+
+  int get onlineAccountsCount => _accounts.where((a) => a.isOnline).length;
+  int get offlineAccountsCount => _accounts.where((a) => !a.isOnline).length;
 
   UserAccount? get currentAccount {
     if (_currentUserEmail.isEmpty) return null;
@@ -114,21 +154,108 @@ class ResultsService extends ChangeNotifier {
     return self != null ? [self] : const [];
   }
 
-  void setSession({required String email, required String role}) {
+  void setSession({
+    required String email,
+    required String role,
+    String? userName,
+  }) {
     _currentUserEmail = email.trim();
     _currentUserRole = role;
+    if (userName != null && userName.trim().isNotEmpty) {
+      _currentUserNameOverride = userName.trim();
+    }
+    setCurrentUserOnlineStatus(true);
     notifyListeners();
   }
 
   void clearSession() {
+    final previousEmail = _currentUserEmail;
     _currentUserEmail = '';
     _currentUserRole = AppConstants.roleAdministrator;
+    _currentUserNameOverride = '';
+    stopRealtimeSync();
+    if (previousEmail.isNotEmpty) {
+      final idx = _accounts.indexWhere(
+        (a) => a.email.toLowerCase() == previousEmail.trim().toLowerCase(),
+      );
+      if (idx != -1) {
+        _accounts[idx].isOnline = false;
+      }
+      _db.setAccountOnlineStatus(email: previousEmail, isOnline: false);
+    }
+    notifyListeners();
+  }
+
+  void setCurrentUserOnlineStatus(bool online) {
+    if (_currentUserEmail.isEmpty) return;
+    final normalized = _currentUserEmail.trim().toLowerCase();
+    for (final acc in _accounts) {
+      if (acc.email.toLowerCase() == normalized) {
+        acc.isOnline = online;
+      }
+    }
+    _db.setAccountOnlineStatus(email: normalized, isOnline: online);
     notifyListeners();
   }
 
   bool _hasAllowedDomain(String email) {
-    final normalized = email.trim().toLowerCase();
-    return normalized.endsWith(AppConstants.allowedEmailDomain.toLowerCase());
+    return SupabaseDbService.isValidInstitutionalEmail(email);
+  }
+
+  /// Starts listening to real-time PostgreSQL changes on core tables.
+  void startRealtimeSync() {
+    if (_realtimeChannel != null) return;
+    try {
+      final client = SuperBaseConfiguration.client;
+      _realtimeChannel = client
+          .channel('lsrms-realtime-channel')
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'students',
+            callback: (_) => _scheduleRealtimeRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'modules',
+            callback: (_) => _scheduleRealtimeRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'marks',
+            callback: (_) => _scheduleRealtimeRefresh(),
+          )
+          .onPostgresChanges(
+            event: PostgresChangeEvent.all,
+            schema: 'public',
+            table: 'profiles',
+            callback: (_) => _scheduleRealtimeRefresh(),
+          )
+          .subscribe();
+    } catch (_) {}
+  }
+
+  void _scheduleRealtimeRefresh() {
+    _realtimeDebounce?.cancel();
+    _realtimeDebounce = Timer(const Duration(milliseconds: 250), () {
+      if (!_isSyncing) {
+        syncFromSupabase(silent: true);
+      }
+    });
+  }
+
+  void stopRealtimeSync() {
+    _realtimeDebounce?.cancel();
+    _realtimeDebounce = null;
+    final channel = _realtimeChannel;
+    _realtimeChannel = null;
+    if (channel != null) {
+      try {
+        SuperBaseConfiguration.client.removeChannel(channel);
+      } catch (_) {}
+    }
   }
 
   UserAccount? authenticate(String email, String password) {
@@ -148,8 +275,9 @@ class ResultsService extends ChangeNotifier {
   Future<AuthResult> authenticateAsync(String email, String password) async {
     final normalizedEmail = email.trim().toLowerCase();
     if (!_hasAllowedDomain(normalizedEmail)) {
-      return AuthResult(
-        error: 'Only ${AppConstants.allowedEmailDomain} accounts are allowed.',
+      return const AuthResult(
+        error:
+            'Only @limkokwing.admin.sl, @limkokwing.edu.sl, and @limkokwing.stu.sl accounts are allowed.',
       );
     }
 
@@ -174,18 +302,22 @@ class ResultsService extends ChangeNotifier {
         role: remote.role,
         linkedStudentId: remote.linkedStudentId,
         isActive: remote.isActive,
+        isOnline: true,
       );
       if (existingIndex != -1) {
         _accounts[existingIndex] = syncedAccount;
       } else {
         _accounts.add(syncedAccount);
       }
+      _currentUserNameOverride = syncedAccount.name;
       notifyListeners();
       return AuthResult(account: syncedAccount);
     }
 
     final local = authenticate(normalizedEmail, password);
     if (local != null) {
+      local.isOnline = true;
+      _currentUserNameOverride = local.name;
       return AuthResult(account: local);
     }
 
@@ -205,26 +337,26 @@ class ResultsService extends ChangeNotifier {
     return const AuthResult(error: 'Invalid email or password.');
   }
 
-  Future<void> syncFromSupabase() async {
+  Future<void> syncFromSupabase({bool silent = false}) async {
     if (_isSyncing) return;
-    _isSyncing = true;
-    notifyListeners();
+    if (!silent) {
+      _isSyncing = true;
+      notifyListeners();
+    } else {
+      _isSyncing = true;
+    }
 
     try {
       final snapshot = await _db.fetchAllData();
       if (snapshot == null) return;
 
-      if (snapshot.modules.isNotEmpty) {
-        _modules
-          ..clear()
-          ..addAll(snapshot.modules);
-      }
+      _modules
+        ..clear()
+        ..addAll(snapshot.modules);
 
-      if (snapshot.students.isNotEmpty) {
-        _students
-          ..clear()
-          ..addAll(snapshot.students);
-      }
+      _students
+        ..clear()
+        ..addAll(snapshot.students);
 
       if (snapshot.accounts.isNotEmpty) {
         final merged = <UserAccount>[];
@@ -233,6 +365,9 @@ class ResultsService extends ChangeNotifier {
                 (a) => a?.email.toLowerCase() == remoteAcc.email.toLowerCase(),
                 orElse: () => null,
               );
+          final isSelf = _currentUserEmail.isNotEmpty &&
+              remoteAcc.email.toLowerCase() ==
+                  _currentUserEmail.trim().toLowerCase();
           merged.add(
             UserAccount(
               name: remoteAcc.name,
@@ -244,6 +379,7 @@ class ResultsService extends ChangeNotifier {
               linkedStudentId:
                   remoteAcc.linkedStudentId ?? existing?.linkedStudentId,
               isActive: remoteAcc.isActive,
+              isOnline: isSelf ? true : remoteAcc.isOnline,
             ),
           );
         }
@@ -293,7 +429,7 @@ class ResultsService extends ChangeNotifier {
 
     final account = UserAccount(
       name: name.trim(),
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       password: password,
       role: role,
       linkedStudentId: role == AppConstants.roleStudent &&
@@ -302,6 +438,7 @@ class ResultsService extends ChangeNotifier {
           ? linkedStudentId.trim().toUpperCase()
           : null,
       isActive: isActive,
+      isOnline: false,
     );
 
     _accounts.add(account);
@@ -314,6 +451,7 @@ class ResultsService extends ChangeNotifier {
       role: account.role,
       linkedStudentId: account.linkedStudentId,
       isActive: account.isActive,
+      isOnline: false,
     );
     return true;
   }
@@ -343,7 +481,7 @@ class ResultsService extends ChangeNotifier {
                 e.key != targetIndex && e.value.email.toLowerCase() == candidate,
           );
       if (conflict) return false;
-      acc.email = newEmail.trim();
+      acc.email = newEmail.trim().toLowerCase();
     }
 
     if (newPassword != null && newPassword.isNotEmpty) {
@@ -392,6 +530,7 @@ class ResultsService extends ChangeNotifier {
       role: acc.role,
       linkedStudentId: acc.linkedStudentId,
       isActive: acc.isActive,
+      isOnline: acc.isOnline,
     );
     return true;
   }
@@ -463,6 +602,7 @@ class ResultsService extends ChangeNotifier {
       role: acc.role,
       linkedStudentId: acc.linkedStudentId,
       isActive: acc.isActive,
+      isOnline: acc.isOnline,
     );
     return true;
   }
@@ -475,6 +615,7 @@ class ResultsService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Minimal fallback seed: Admin + Lecturer + 2 sample students (Zeyad & Amani).
   void _seedInitialData() {
     _modules.clear();
     _modules.addAll([
@@ -491,90 +632,28 @@ class ResultsService extends ChangeNotifier {
     _students.addAll([
       Student(
         studentId: '905000001',
-        firstName: 'Aminata',
-        lastName: 'Kamara',
-        email: 'aminata.kamara@limkokwing.edu.sl',
-        programme: 'BSc (Hons) Software Engineering',
-        level: 'Year 2 - Semester 1',
-        classCode: '12O1',
-        marks: {
-          'PROG202': 84,
-          'DBSY201': 78,
-          'NETW203': 81,
-          'WEBD204': 88,
-          'MATH102': 76,
-        },
-      ),
-      Student(
-        studentId: '905000002',
-        firstName: 'Mohamed',
-        lastName: 'Sesay',
-        email: 'mohamed.sesay@limkokwing.edu.sl',
-        programme: 'BSc (Hons) Software Engineering',
-        level: 'Year 2 - Semester 1',
-        classCode: '12O2',
-        marks: {
-          'PROG202': 72,
-          'DBSY201': 68,
-          'NETW203': 74,
-          'WEBD204': 70,
-        },
-      ),
-      Student(
-        studentId: '905000003',
         firstName: 'Zeyad',
         lastName: 'Elgabry',
-        email: 'zeyad.elgabry@limkokwing.edu.sl',
+        email: 'zeyad.elgabry@limkokwing.stu.sl',
         programme: 'BSc (Hons) Software Engineering',
         level: 'Year 2 - Semester 1',
         classCode: '12O3',
         marks: {
           'PROG202': 91,
           'DBSY201': 86,
-          'NETW203': 83,
-          'WEBD204': 89,
-          'MATH102': 80,
         },
       ),
       Student(
-        studentId: '905000004',
-        firstName: 'Fatmata',
-        lastName: 'Koroma',
-        email: 'fatmata.koroma@limkokwing.edu.sl',
-        programme: 'BSc (Hons) Information Technology',
+        studentId: '905000002',
+        firstName: 'Amani',
+        lastName: 'Kamara',
+        email: 'amani.kamara@limkokwing.stu.sl',
+        programme: 'BSc (Hons) Software Engineering',
         level: 'Year 2 - Semester 1',
-        classCode: '12O4',
+        classCode: '12O1',
         marks: {
-          'PROG202': 61,
-          'DBSY201': 58,
-          'NETW203': 64,
-        },
-      ),
-      Student(
-        studentId: '905000005',
-        firstName: 'Ibrahim',
-        lastName: 'Bangura',
-        email: 'ibrahim.bangura@limkokwing.edu.sl',
-        programme: 'BSc (Hons) Information Technology',
-        level: 'Year 1 - Semester 2',
-        classCode: '21O2',
-        marks: {
-          'PROG202': 47,
-          'DBSY201': 52,
-          'MATH102': 43,
-        },
-      ),
-      Student(
-        studentId: '905000006',
-        firstName: 'Mariama',
-        lastName: 'Conteh',
-        email: 'mariama.conteh@limkokwing.edu.sl',
-        programme: 'BSc (Hons) Business Information Technology',
-        level: 'Year 2 - Semester 2',
-        classCode: '22O5',
-        marks: {
-          'PROG202': 36,
-          'WEBD204': 44,
+          'PROG202': 84,
+          'DBSY201': 78,
         },
       ),
     ]);
@@ -655,6 +734,7 @@ class ResultsService extends ChangeNotifier {
         role: AppConstants.roleStudent,
         linkedStudentId: normalizedStudent.studentId,
         isActive: true,
+        isOnline: false,
       );
       _accounts.add(newAcc);
       _db.upsertAccount(
@@ -664,6 +744,7 @@ class ResultsService extends ChangeNotifier {
         role: newAcc.role,
         linkedStudentId: newAcc.linkedStudentId,
         isActive: newAcc.isActive,
+        isOnline: false,
       );
     }
 
@@ -673,7 +754,7 @@ class ResultsService extends ChangeNotifier {
     return true;
   }
 
-    bool deleteStudent(String studentId) {
+  bool deleteStudent(String studentId) {
     if (!canManageStudentsAndModules) return false;
     final normalizedId = studentId.trim().toUpperCase();
     final initialLen = _students.length;
@@ -686,11 +767,11 @@ class ResultsService extends ChangeNotifier {
     return false;
   }
 
-  bool updateStudentClassAndLevel({
+  Future<bool> updateStudentClassAndLevel({
     required String studentId,
     required String newClassCode,
     required String newLevel,
-  }) {
+  }) async {
     if (!canRecordMarks) return false;
 
     final student = findStudent(studentId);
@@ -699,14 +780,21 @@ class ResultsService extends ChangeNotifier {
     final code = newClassCode.trim().toUpperCase();
     if (!Student.isValidClassCode(code)) return false;
 
+    final trimmedLevel = newLevel.trim();
     student.classCode = code;
-    student.level = newLevel.trim();
+    student.level = trimmedLevel;
     notifyListeners();
 
-    _db.upsertStudent(student);
+    final rpcOk = await _db.updateStudentClassLevelRpc(
+      studentId: student.studentId,
+      classCode: code,
+      level: trimmedLevel,
+    );
+    if (!rpcOk) {
+      await _db.upsertStudent(student);
+    }
     return true;
   }
-  
 
   bool addModule(Module module) {
     if (!canManageStudentsAndModules) return false;
@@ -810,7 +898,7 @@ class ResultsService extends ChangeNotifier {
     final graded = _students.where((s) => s.hasMarks).toList();
     if (graded.isEmpty) return 0.0;
     graded.sort((a, b) => a.averageMark.compareTo(b.averageMark));
-    return graded.first.averageMark;
+    return graded.last.averageMark;
   }
 
   double get passRate {
@@ -844,4 +932,5 @@ class ResultsService extends ChangeNotifier {
     }
     return dist;
   }
+  
 }

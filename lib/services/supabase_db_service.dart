@@ -1,4 +1,5 @@
 import 'package:supabase_flutter/supabase_flutter.dart';
+import '../core/constants.dart';
 import '../core/supabase_config.dart';
 import '../models/module.dart';
 import '../models/student.dart';
@@ -13,6 +14,7 @@ class SupabaseAccountRecord {
   final String role; // 'Administrator', 'Lecturer', 'Student'
   final String? linkedStudentId;
   final bool isActive;
+  final bool isOnline;
 
   const SupabaseAccountRecord({
     required this.id,
@@ -22,6 +24,7 @@ class SupabaseAccountRecord {
     required this.role,
     this.linkedStudentId,
     required this.isActive,
+    this.isOnline = false,
   });
 
   factory SupabaseAccountRecord.fromMap(Map<String, dynamic> map) {
@@ -36,6 +39,7 @@ class SupabaseAccountRecord {
           ? rawLinked.toUpperCase()
           : null,
       isActive: (map['is_active'] as bool?) ?? true,
+      isOnline: (map['is_online'] as bool?) ?? false,
     );
   }
 }
@@ -65,20 +69,26 @@ class SupabaseDbService {
   static final SupabaseDbService instance = SupabaseDbService._();
 
   SupabaseClient get _client => SuperBaseConfiguration.client;
+  String? lastError;
 
-  static bool isValidEduSlEmail(String email) {
+  static bool isValidInstitutionalEmail(String email) {
     final normalized = email.trim().toLowerCase();
-    return normalized.endsWith('.edu.sl') && normalized.contains('@');
+    if (!normalized.contains('@')) return false;
+    return AppConstants.allowedDomains
+        .any((domain) => normalized.endsWith(domain.toLowerCase()));
   }
+
+  static bool isValidEduSlEmail(String email) => isValidInstitutionalEmail(email);
 
   Future<DbAuthResult> authenticateAccount({
     required String email,
     required String password,
   }) async {
     final normalizedEmail = email.trim().toLowerCase();
-    if (!isValidEduSlEmail(normalizedEmail)) {
+    if (!isValidInstitutionalEmail(normalizedEmail)) {
       return const DbAuthResult(
-        error: 'Only @limkokwing.edu.sl institutional emails are allowed.',
+        error:
+            'Only @limkokwing.admin.sl, @limkokwing.edu.sl, and @limkokwing.stu.sl emails are allowed.',
       );
     }
 
@@ -103,9 +113,11 @@ class SupabaseDbService {
         return const DbAuthResult(error: 'Invalid email or password.');
       }
 
+      lastError = null;
       return DbAuthResult(account: SupabaseAccountRecord.fromMap(row));
-    } catch (_) {
-      return const DbAuthResult();
+    } catch (e) {
+      lastError = e.toString();
+      return DbAuthResult(error: 'Database connection error: $e');
     }
   }
 
@@ -116,12 +128,14 @@ class SupabaseDbService {
         fetchStudentsWithMarks(),
         fetchProfiles(),
       ]);
+      lastError = null;
       return DbSnapshot(
         modules: results[0] as List<Module>,
         students: results[1] as List<Student>,
         accounts: results[2] as List<SupabaseAccountRecord>,
       );
-    } catch (_) {
+    } catch (e) {
+      lastError = e.toString();
       return null;
     }
   }
@@ -136,29 +150,35 @@ class SupabaseDbService {
         .toList();
   }
 
-  Future<void> upsertModule(Module module) async {
+  Future<bool> upsertModule(Module module) async {
     try {
       await _client
           .from('modules')
           .upsert(module.toMap(), onConflict: 'module_code');
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 
   Future<List<Student>> fetchStudentsWithMarks() async {
-    final studentRows = await _client
-        .from('students')
-        .select()
-        .order('student_id', ascending: true);
-    final markRows = await _client.from('marks').select();
+    final results = await Future.wait([
+      _client.from('students').select().order('student_id', ascending: true),
+      _client.from('marks').select(),
+    ]);
+    final studentRows = results[0] as List;
+    final markRows = results[1] as List;
 
     final marksByStudent = <String, List<Map<String, dynamic>>>{};
-    for (final raw in (markRows as List)) {
+    for (final raw in markRows) {
       final row = Map<String, dynamic>.from(raw as Map);
       final sid = (row['student_id'] ?? '').toString().trim().toUpperCase();
       marksByStudent.putIfAbsent(sid, () => []).add(row);
     }
 
-    return (studentRows as List).map((raw) {
+    return studentRows.map((raw) {
       final sRow = Map<String, dynamic>.from(raw as Map);
       final sid = (sRow['student_id'] ?? '').toString().trim().toUpperCase();
       return Student.fromSupabaseRows(
@@ -168,7 +188,7 @@ class SupabaseDbService {
     }).toList();
   }
 
-  Future<void> upsertStudent(
+  Future<bool> upsertStudent(
     Student student, {
     String? email,
     String? emailOverride,
@@ -178,19 +198,48 @@ class SupabaseDbService {
             student.toSupabaseMap(email: email, emailOverride: emailOverride),
             onConflict: 'student_id',
           );
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 
-  Future<void> deleteStudent(String studentId) async {
+  Future<bool> updateStudentClassLevelRpc({
+    required String studentId,
+    required String classCode,
+    required String level,
+  }) async {
+    try {
+      await _client.rpc('update_student_class_level', params: {
+        'p_student_id': studentId.trim().toUpperCase(),
+        'p_class_code': classCode.trim().toUpperCase(),
+        'p_level': level.trim(),
+      });
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
+  }
+
+  Future<bool> deleteStudent(String studentId) async {
     try {
       await _client
           .from('students')
           .delete()
           .eq('student_id', studentId.trim().toUpperCase());
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 
-  Future<void> upsertMark({
+  Future<bool> upsertMark({
     required String studentId,
     required String moduleCode,
     required double score,
@@ -206,7 +255,12 @@ class SupabaseDbService {
         },
         onConflict: 'student_id,module_code',
       );
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 
   Future<List<SupabaseAccountRecord>> fetchProfiles() async {
@@ -220,13 +274,14 @@ class SupabaseDbService {
         .toList();
   }
 
-  Future<void> upsertAccount({
+  Future<bool> upsertAccount({
     required String name,
     required String email,
     required String password,
     required String role,
     String? linkedStudentId,
     required bool isActive,
+    bool isOnline = false,
   }) async {
     try {
       await _client.from('profiles').upsert(
@@ -241,13 +296,37 @@ class SupabaseDbService {
               ? linkedStudentId.trim().toUpperCase()
               : null,
           'is_active': isActive,
+          'is_online': isOnline,
         },
         onConflict: 'email',
       );
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 
-  Future<void> setAccountActiveStatus({
+  Future<bool> setAccountOnlineStatus({
+    required String email,
+    required bool isOnline,
+  }) async {
+    if (email.trim().isEmpty) return false;
+    try {
+      await _client
+          .from('profiles')
+          .update({'is_online': isOnline})
+          .ilike('email', email.trim().toLowerCase());
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
+  }
+
+  Future<bool> setAccountActiveStatus({
     required String email,
     required bool isActive,
   }) async {
@@ -256,10 +335,15 @@ class SupabaseDbService {
           .from('profiles')
           .update({'is_active': isActive})
           .ilike('email', email.trim().toLowerCase());
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 
-  Future<void> updateAccount({
+  Future<bool> updateAccount({
     required String previousEmail,
     required String name,
     required String email,
@@ -284,15 +368,25 @@ class SupabaseDbService {
             'is_active': isActive,
           })
           .ilike('email', previousEmail.trim().toLowerCase());
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 
-  Future<void> deleteAccount(String email) async {
+  Future<bool> deleteAccount(String email) async {
     try {
       await _client
           .from('profiles')
           .delete()
           .ilike('email', email.trim().toLowerCase());
-    } catch (_) {}
+      lastError = null;
+      return true;
+    } catch (e) {
+      lastError = e.toString();
+      return false;
+    }
   }
 }

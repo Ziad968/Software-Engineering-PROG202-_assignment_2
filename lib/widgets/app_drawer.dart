@@ -19,85 +19,105 @@ class AppDrawer extends StatelessWidget {
     final currentCtrl = TextEditingController();
     final newCtrl = TextEditingController();
     final confirmCtrl = TextEditingController();
+    String? inlineError;
 
     showDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Change Password'),
-        content: Form(
-          key: formKey,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextFormField(
-                controller: currentCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Current Password',
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Change Password'),
+          content: Form(
+            key: formKey,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextFormField(
+                  controller: currentCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Current Password',
+                  ),
+                  onChanged: (_) {
+                    if (inlineError != null) {
+                      setDialogState(() => inlineError = null);
+                    }
+                  },
+                  validator: (v) =>
+                      Validators.requiredField(v, 'Current password'),
                 ),
-                validator: (v) => Validators.requiredField(v, 'Current password'),
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: newCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'New Password',
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: newCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'New Password',
+                  ),
+                  validator: Validators.password,
                 ),
-                validator: Validators.password,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: confirmCtrl,
-                obscureText: true,
-                decoration: const InputDecoration(
-                  labelText: 'Confirm New Password',
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: confirmCtrl,
+                  obscureText: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Confirm New Password',
+                  ),
+                  validator: (v) {
+                    if (v == null || v.isEmpty) {
+                      return 'Confirm your new password';
+                    }
+                    if (v != newCtrl.text) {
+                      return 'Passwords do not match';
+                    }
+                    return null;
+                  },
                 ),
-                validator: (v) {
-                  if (v == null || v.isEmpty) {
-                    return 'Confirm your new password';
-                  }
-                  if (v != newCtrl.text) {
-                    return 'Passwords do not match';
-                  }
-                  return null;
-                },
-              ),
-            ],
+                if (inlineError != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    inlineError!,
+                    style: const TextStyle(
+                      color: AppColors.gradeRed,
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
+              ],
+            ),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          ElevatedButton(
-            onPressed: () {
-              if (!(formKey.currentState?.validate() ?? false)) return;
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () {
+                if (!(formKey.currentState?.validate() ?? false)) return;
 
-              final updated = service.changeCurrentUserPassword(
-                currentPassword: currentCtrl.text,
-                newPassword: newCtrl.text,
-              );
-              Navigator.pop(ctx);
+                final updated = service.changeCurrentUserPassword(
+                  currentPassword: currentCtrl.text,
+                  newPassword: newCtrl.text,
+                );
 
-              if (!context.mounted) return;
-              if (updated) {
+                if (!updated) {
+                  setDialogState(() {
+                    inlineError =
+                        'Current password is incorrect. Please check and try again.';
+                  });
+                  return;
+                }
+
+                Navigator.pop(ctx);
+                if (!context.mounted) return;
                 UIHelpers.showSnackBar(
                   context,
                   'Password updated successfully.',
                 );
-              } else {
-                UIHelpers.showSnackBar(
-                  context,
-                  'Current password is incorrect.',
-                  isError: true,
-                );
-              }
-            },
-            child: const Text('Update'),
-          ),
-        ],
+              },
+              child: const Text('Update'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -121,9 +141,9 @@ class AppDrawer extends StatelessWidget {
                   children: [
                     const AppLogo(size: 54, showBorder: false),
                     const SizedBox(height: 12),
-                    const Text(
-                      AppConstants.appName,
-                      style: TextStyle(
+                    Text(
+                      service.currentUserName,
+                      style: const TextStyle(
                         color: Colors.white,
                         fontSize: 20,
                         fontWeight: FontWeight.bold,
@@ -173,7 +193,7 @@ class AppDrawer extends StatelessWidget {
                               borderRadius: BorderRadius.circular(6),
                             ),
                             child: Text(
-                              'Active: ${service.activeAccountsCount} • Inactive: ${service.inactiveAccountsCount}',
+                              'Online: ${service.onlineAccountsCount} • Offline: ${service.offlineAccountsCount}',
                               style: const TextStyle(
                                 color: Colors.white,
                                 fontSize: 11,
