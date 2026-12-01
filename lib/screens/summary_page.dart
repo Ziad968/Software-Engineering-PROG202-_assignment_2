@@ -25,6 +25,7 @@ class SummaryPage extends StatelessWidget {
       builder: (context, _) {
         if (service.isStudent) {
           return RefreshIndicator(
+            color: AppColors.primaryRed,
             onRefresh: _refreshSummary,
             child: _StudentPersonalSummary(service: service),
           );
@@ -50,10 +51,12 @@ class SummaryPage extends StatelessWidget {
                 child: TabBarView(
                   children: [
                     RefreshIndicator(
+                      color: AppColors.primaryRed,
                       onRefresh: _refreshSummary,
                       child: _OverviewTab(service: service),
                     ),
                     RefreshIndicator(
+                      color: AppColors.primaryRed,
                       onRefresh: _refreshSummary,
                       child: _GradesDistributionTab(service: service),
                     ),
