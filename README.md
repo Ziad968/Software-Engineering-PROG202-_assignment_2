@@ -20,7 +20,7 @@ As students at **Limkokwing University**, we observed several everyday challenge
 
 | # | Name | Student ID |
 |---|---|---|
-| 1 | [Enter Member 1 Name] | [Enter Student ID] |
+| 1 | Eng Zeyad Mohammed Elgabry| 905005887 |
 | 2 | [Enter Member 2 Name] | [Enter Student ID] |
 | 3 | [Enter Member 3 Name] | [Enter Student ID] |
 | 4 | [Enter Member 4 Name] | [Enter Student ID] |
