@@ -17,6 +17,7 @@ class UserAccount {
   final String? linkedStudentId;
   bool isActive;
   bool isOnline;
+  DateTime? lastSeen;
 
   UserAccount({
     required this.name,
@@ -26,6 +27,7 @@ class UserAccount {
     this.linkedStudentId,
     this.isActive = true,
     this.isOnline = false,
+    this.lastSeen,
   });
 }
 
@@ -40,6 +42,9 @@ class AuthResult {
 /// Singleton state & business logic layer holding students, modules, marks,
 /// user accounts, role-based permissions, Realtime listener, and Supabase persistence.
 class ResultsService extends ChangeNotifier {
+  static const Duration onlinePresenceTimeout = Duration(minutes: 3);
+  static const Duration _presenceTickInterval = Duration(seconds: 30);
+
   ResultsService._internal() {
     _seedInitialData();
   }
@@ -59,6 +64,7 @@ class ResultsService extends ChangeNotifier {
 
   RealtimeChannel? _realtimeChannel;
   Timer? _realtimeDebounce;
+  Timer? _presenceTimer;
 
   List<Student> get students => List.unmodifiable(_students);
   List<Module> get modules => List.unmodifiable(_modules);
@@ -107,8 +113,29 @@ class ResultsService extends ChangeNotifier {
   int get activeAccountsCount => _accounts.where((a) => a.isActive).length;
   int get inactiveAccountsCount => _accounts.where((a) => !a.isActive).length;
 
-  int get onlineAccountsCount => _accounts.where((a) => a.isOnline).length;
-  int get offlineAccountsCount => _accounts.where((a) => !a.isOnline).length;
+  /// Determines whether an account should be treated as actively online.
+  /// Stale sessions whose lastSeen exceeds [onlinePresenceTimeout] become offline automatically.
+  bool isAccountEffectivelyOnline(UserAccount account) {
+    final isSelf = _currentUserEmail.isNotEmpty &&
+        account.email.trim().toLowerCase() ==
+            _currentUserEmail.trim().toLowerCase();
+    if (isSelf) {
+      return account.isOnline;
+    }
+
+    if (!account.isOnline || account.lastSeen == null) {
+      return false;
+    }
+
+    final elapsed = DateTime.now().difference(account.lastSeen!);
+    return elapsed <= onlinePresenceTimeout;
+  }
+
+  int get onlineAccountsCount =>
+      _accounts.where(isAccountEffectivelyOnline).length;
+
+  int get offlineAccountsCount =>
+      _accounts.where((a) => !isAccountEffectivelyOnline(a)).length;
 
   UserAccount? get currentAccount {
     if (_currentUserEmail.isEmpty) return null;
@@ -154,6 +181,30 @@ class ResultsService extends ChangeNotifier {
     return self != null ? [self] : const [];
   }
 
+  void _startPresenceHeartbeat() {
+    _presenceTimer?.cancel();
+    _presenceTimer = Timer.periodic(_presenceTickInterval, (_) {
+      if (_currentUserEmail.isEmpty) {
+        _presenceTimer?.cancel();
+        return;
+      }
+      final now = DateTime.now();
+      final normalized = _currentUserEmail.trim().toLowerCase();
+      for (final acc in _accounts) {
+        if (acc.email.toLowerCase() == normalized && acc.isOnline) {
+          acc.lastSeen = now;
+        }
+      }
+      // Re-evaluates stale remote accounts so they drop off automatically after timeout.
+      notifyListeners();
+    });
+  }
+
+  void _stopPresenceHeartbeat() {
+    _presenceTimer?.cancel();
+    _presenceTimer = null;
+  }
+
   void setSession({
     required String email,
     required String role,
@@ -165,6 +216,7 @@ class ResultsService extends ChangeNotifier {
       _currentUserNameOverride = userName.trim();
     }
     setCurrentUserOnlineStatus(true);
+    _startPresenceHeartbeat();
     notifyListeners();
   }
 
@@ -173,6 +225,7 @@ class ResultsService extends ChangeNotifier {
     _currentUserEmail = '';
     _currentUserRole = AppConstants.roleAdministrator;
     _currentUserNameOverride = '';
+    _stopPresenceHeartbeat();
     stopRealtimeSync();
     if (previousEmail.isNotEmpty) {
       final idx = _accounts.indexWhere(
@@ -180,6 +233,7 @@ class ResultsService extends ChangeNotifier {
       );
       if (idx != -1) {
         _accounts[idx].isOnline = false;
+        _accounts[idx].lastSeen = DateTime.now();
       }
       _db.setAccountOnlineStatus(email: previousEmail, isOnline: false);
     }
@@ -188,10 +242,12 @@ class ResultsService extends ChangeNotifier {
 
   void setCurrentUserOnlineStatus(bool online) {
     if (_currentUserEmail.isEmpty) return;
+    final now = DateTime.now();
     final normalized = _currentUserEmail.trim().toLowerCase();
     for (final acc in _accounts) {
       if (acc.email.toLowerCase() == normalized) {
         acc.isOnline = online;
+        acc.lastSeen = now;
       }
     }
     _db.setAccountOnlineStatus(email: normalized, isOnline: online);
@@ -290,6 +346,8 @@ class ResultsService extends ChangeNotifier {
       return AuthResult(error: remoteResult.error);
     }
 
+    final now = DateTime.now();
+
     if (remoteResult.account != null) {
       final remote = remoteResult.account!;
       final existingIndex = _accounts.indexWhere(
@@ -303,6 +361,7 @@ class ResultsService extends ChangeNotifier {
         linkedStudentId: remote.linkedStudentId,
         isActive: remote.isActive,
         isOnline: true,
+        lastSeen: now,
       );
       if (existingIndex != -1) {
         _accounts[existingIndex] = syncedAccount;
@@ -317,6 +376,7 @@ class ResultsService extends ChangeNotifier {
     final local = authenticate(normalizedEmail, password);
     if (local != null) {
       local.isOnline = true;
+      local.lastSeen = now;
       _currentUserNameOverride = local.name;
       return AuthResult(account: local);
     }
@@ -359,6 +419,7 @@ class ResultsService extends ChangeNotifier {
         ..addAll(snapshot.students);
 
       if (snapshot.accounts.isNotEmpty) {
+        final now = DateTime.now();
         final merged = <UserAccount>[];
         for (final remoteAcc in snapshot.accounts) {
           final existing = _accounts.cast<UserAccount?>().firstWhere(
@@ -368,6 +429,13 @@ class ResultsService extends ChangeNotifier {
           final isSelf = _currentUserEmail.isNotEmpty &&
               remoteAcc.email.toLowerCase() ==
                   _currentUserEmail.trim().toLowerCase();
+
+          final resolvedOnline = isSelf ? true : remoteAcc.isOnline;
+          final resolvedLastSeen = isSelf
+              ? now
+              : (remoteAcc.lastSeen ??
+                  (remoteAcc.isOnline ? existing?.lastSeen : null));
+
           merged.add(
             UserAccount(
               name: remoteAcc.name,
@@ -379,7 +447,8 @@ class ResultsService extends ChangeNotifier {
               linkedStudentId:
                   remoteAcc.linkedStudentId ?? existing?.linkedStudentId,
               isActive: remoteAcc.isActive,
-              isOnline: isSelf ? true : remoteAcc.isOnline,
+              isOnline: resolvedOnline,
+              lastSeen: resolvedLastSeen,
             ),
           );
         }
@@ -932,5 +1001,4 @@ class ResultsService extends ChangeNotifier {
     }
     return dist;
   }
-  
 }

@@ -48,8 +48,12 @@ class _HomeShellState extends State<HomeShell> with WidgetsBindingObserver {
     if (ResultsService.instance.currentUserEmail.isEmpty) return;
     if (state == AppLifecycleState.resumed) {
       ResultsService.instance.setCurrentUserOnlineStatus(true);
+      ResultsService.instance.syncFromSupabase(silent: true);
     } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+        state == AppLifecycleState.inactive) {
+      // Keep session alive via heartbeat/timeout instead of dropping immediately on brief backgrounding.
+      ResultsService.instance.syncFromSupabase(silent: true);
+    } else if (state == AppLifecycleState.detached) {
       ResultsService.instance.setCurrentUserOnlineStatus(false);
     }
   }

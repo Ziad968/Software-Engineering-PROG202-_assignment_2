@@ -15,6 +15,7 @@ class SupabaseAccountRecord {
   final String? linkedStudentId;
   final bool isActive;
   final bool isOnline;
+  final DateTime? lastSeen;
 
   const SupabaseAccountRecord({
     required this.id,
@@ -25,7 +26,14 @@ class SupabaseAccountRecord {
     this.linkedStudentId,
     required this.isActive,
     this.isOnline = false,
+    this.lastSeen,
   });
+
+  static DateTime? _parseDateTime(dynamic value) {
+    if (value == null) return null;
+    if (value is DateTime) return value.toLocal();
+    return DateTime.tryParse(value.toString())?.toLocal();
+  }
 
   factory SupabaseAccountRecord.fromMap(Map<String, dynamic> map) {
     final rawLinked = map['linked_student_id']?.toString().trim();
@@ -40,6 +48,7 @@ class SupabaseAccountRecord {
           : null,
       isActive: (map['is_active'] as bool?) ?? true,
       isOnline: (map['is_online'] as bool?) ?? false,
+      lastSeen: _parseDateTime(map['last_seen']),
     );
   }
 }
@@ -311,18 +320,34 @@ class SupabaseDbService {
   Future<bool> setAccountOnlineStatus({
     required String email,
     required bool isOnline,
+    DateTime? lastSeen,
   }) async {
     if (email.trim().isEmpty) return false;
+    final normalizedEmail = email.trim().toLowerCase();
+    final timestampIso = (lastSeen ?? DateTime.now()).toUtc().toIso8601String();
     try {
       await _client
           .from('profiles')
-          .update({'is_online': isOnline})
-          .ilike('email', email.trim().toLowerCase());
+          .update({
+            'is_online': isOnline,
+            'last_seen': timestampIso,
+          })
+          .ilike('email', normalizedEmail);
       lastError = null;
       return true;
-    } catch (e) {
-      lastError = e.toString();
-      return false;
+    } catch (_) {
+      // Fallback if `last_seen` column has not been added to `profiles` yet.
+      try {
+        await _client
+            .from('profiles')
+            .update({'is_online': isOnline})
+            .ilike('email', normalizedEmail);
+        lastError = null;
+        return true;
+      } catch (e) {
+        lastError = e.toString();
+        return false;
+      }
     }
   }
 

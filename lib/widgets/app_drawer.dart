@@ -288,6 +288,7 @@ class AppDrawer extends StatelessWidget {
                       ),
                       onTap: () {
                         service.clearSession();
+                        if (!context.mounted) return;
                         Navigator.pushNamedAndRemoveUntil(
                           context,
                           Routes.login,
