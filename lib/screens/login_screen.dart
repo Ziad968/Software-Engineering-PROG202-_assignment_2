@@ -168,23 +168,6 @@ class _LoginScreenState extends State<LoginScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: 16),
-                  Container(
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: AppColors.primaryLight,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: Text(
-                      'Institutional ${AppConstants.lecturerEmailDomain} (staff) and ${AppConstants.studentEmailDomain} (students) accounts only.',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                        color: AppColors.primaryDark,
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
                 ],
               ),
             ),
